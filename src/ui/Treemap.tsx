@@ -1,10 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   View,
   Text,
   Pressable,
   StyleSheet,
-  type LayoutChangeEvent,
 } from 'react-native'
 import Svg, { Rect, G, Text as SvgText } from 'react-native-svg'
 
@@ -18,19 +17,54 @@ interface Props {
   onSelect: (id: string) => void
   /** Live measurement when this machine has been scanned, else the snapshot. */
   sizeFor: (entry: CatalogEntry) => { gib: number; isLive: boolean }
+  /**
+   * Size to lay out in, computed by the parent.
+   *
+   * Deliberately NOT derived from this view's own `onLayout`. That made the
+   * treemap wait for a native layout round trip before it could re-squarify:
+   * measured at 34-58ms from a seam drag to the SVG reflecting it, against a
+   * ~6ms render. The seam moved, then the cells caught up two or three frames
+   * later. The parent already knows body width, seam width and panel width, so
+   * it can compute this synchronously and the layout lands in one pass.
+   */
+  width: number
+  height: number
 }
+
+/** How long the size must hold still before labels are drawn again. */
+const SETTLE_MS = 120
 
 /** Below this, a cell is too small for any text without clipping. */
 const MIN_LABEL_W = 64
 const MIN_LABEL_H = 30
 
-export function Treemap({ entries, selectedId, onSelect, sizeFor }: Props) {
-  const [size, setSize] = useState({ w: 0, h: 0 })
+export function Treemap({
+  entries,
+  selectedId,
+  onSelect,
+  sizeFor,
+  width,
+  height,
+}: Props) {
+  const size = { w: width, h: height }
 
-  const onLayout = (e: LayoutChangeEvent) => {
-    const { width, height } = e.nativeEvent.layout
-    setSize({ w: width, h: height })
-  }
+  /**
+   * Labels are skipped while the treemap is being resized.
+   *
+   * They are the single most expensive thing drawn: measured at 10.7ms of a
+   * 23ms resize frame, more than the 32 rects and the panel put together,
+   * because each one is a text node that has to be shaped and laid out. They
+   * are also illegible mid-drag, sliding and re-truncating every frame.
+   *
+   * Keyed on size rather than on a drag flag so it covers window resizing too,
+   * which is not a drag at all and showed the same stutter.
+   */
+  const [settled, setSettled] = useState(true)
+  useEffect(() => {
+    setSettled((prev) => (prev ? false : prev))
+    const id = setTimeout(() => setSettled(true), SETTLE_MS)
+    return () => clearTimeout(id)
+  }, [width, height])
 
   const cells = useMemo(() => {
     const input = entries
@@ -40,7 +74,7 @@ export function Treemap({ entries, selectedId, onSelect, sizeFor }: Props) {
   }, [entries, sizeFor, size.w, size.h])
 
   return (
-    <View style={styles.container} onLayout={onLayout}>
+    <View style={styles.container}>
       {size.w > 0 && size.h > 0 && (
         <Svg width={size.w} height={size.h}>
           {cells.map(({ datum, x, y, w, h }) => {
@@ -64,7 +98,7 @@ export function Treemap({ entries, selectedId, onSelect, sizeFor }: Props) {
                 />
                 {/* react-native-svg inspects child element types, so these
                     stay direct siblings of <G> rather than a fragment. */}
-                {showLabel && (
+                {showLabel && settled && (
                   <SvgText
                     x={x + 9}
                     y={y + 19}
@@ -75,7 +109,7 @@ export function Treemap({ entries, selectedId, onSelect, sizeFor }: Props) {
                     {truncate(datum.label, w)}
                   </SvgText>
                 )}
-                {showLabel && (
+                {showLabel && settled && (
                   <SvgText
                     x={x + 9}
                     y={y + 33}
@@ -92,11 +126,12 @@ export function Treemap({ entries, selectedId, onSelect, sizeFor }: Props) {
         </Svg>
       )}
 
-      {/* Hit-testing lives here, not on the SVG nodes.
-          react-native-svg's `onPress` on <G> delivers only the FIRST press on
-          macOS — verified by invoking the handlers directly through the fiber
-          tree, which updated state fine while clicking did not. So the SVG is
-          paint-only and presses go through core RN's responder system. */}
+      {/* Hit-testing lives here, not on the SVG nodes and not in one responder
+          over the whole treemap. react-native-svg's `onPress` delivers only the
+          FIRST press on macOS. A single responder reading `locationX/Y` fails
+          the same way: from the second click on, the touch target is the SVG
+          shape under the pointer, so the point is relative to that cell and
+          selects whatever sits top-left. These also make each cell accessible. */}
       <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
         {cells.map(({ datum, x, y, w, h }) => (
           <Pressable
