@@ -17,7 +17,7 @@ comparison.
 | + React Compiler | see below | shipped |
 | + size passed as props, not `onLayout` | 20.9 | shipped |
 | + labels deferred while resizing | **12.2-13.4** | shipped |
-| hit layer → one responder | ~0.4ms | shipped, for simplicity not speed |
+| hit layer → one responder | ~0.4ms | **reverted, broke clicking** |
 | Skia instead of react-native-svg | 11.3-12.3 | not merged, no faster |
 | scale instead of re-squarify during drag | 9.7-10.9 | **reverted, felt worse** |
 
@@ -39,11 +39,16 @@ comparison.
    23ms frame — more than the 32 rects and the panel combined — because each is
    a text node that must be shaped. Illegible mid-drag anyway.
 
-4. **Replaced the 32-Pressable hit layer with one responder** doing
-   point-in-rect in JS. Native views 35 → 3. Worth only ~0.4ms once the
-   compiler was on, so this is a simplicity change, not a perf one. **Costs
-   per-cell accessibility** — those Pressables were individually focusable with
-   labels. Restoring the overlay is cheap now if wanted.
+### Tried and reverted: one responder instead of 32 Pressables
+
+Hit-tested the treemap in JS with a single responder, for ~0.4ms. The first
+click worked; the second, in the middle right, selected the top-left cell.
+`locationX/Y` are relative to the view that was hit, which can be an SVG shape
+rather than the treemap. The original check was a synthetic press, which
+supplies its own coordinates and so could not catch it. Found and re-checked
+with real clicks, including after a seam drag.
+
+The Pressables are back, and with them per-cell accessibility.
 
 ### Skia: measured properly, and it is not faster here
 
@@ -127,9 +132,6 @@ one that felt worst.
   let the divider track the cursor at AppKit framerate regardless of React —
   it would not improve these numbers, but it would remove the class of problem.
 - **Window-resize blank space** — unverified; needs watching the screen.
-- Per-cell accessibility, as above.
-
-## feat/scan-module
 
 ## feat/scan-module
 
